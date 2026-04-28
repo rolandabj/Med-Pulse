@@ -1,0 +1,87 @@
+{
+  "entities": {
+    "Share": {
+      "title": "Share Access",
+      "description": "Represents access granted from one user to another.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "ownerEmail": { "type": "string" },
+        "sharedWithEmail": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["ownerId", "ownerEmail", "sharedWithEmail", "createdAt"]
+    },
+    "User": {
+      "title": "User Profile",
+      "description": "User profile configuration.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["email", "createdAt", "updatedAt"]
+    },
+    "Unit": {
+      "title": "Hospital Unit",
+      "description": "A medical unit containing patients.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string", "description": "Name of the unit" },
+        "totalBeds": { "type": "integer", "description": "Total number of beds" },
+        "tasks": { "type": "string", "description": "Stringified JSON of unit tasks" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["userId", "name", "totalBeds", "createdAt", "updatedAt"]
+    },
+    "Patient": {
+      "title": "Patient",
+      "description": "A patient record.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "unitId": { "type": "string" },
+        "name": { "type": "string" },
+        "dob": { "type": "string" },
+        "age": { "type": "integer" },
+        "mrn": { "type": "string" },
+        "bed": { "type": "string" },
+        "diagnosis": { "type": "string" },
+        "attending": { "type": "string" },
+        "consultants": { "type": "array", "items": { "type": "string" } },
+        "nurse": { "type": "string" },
+        "codeStatus": { "type": "string" },
+        "respiratorySupport": { "type": "string" },
+        "status": { "type": "string" },
+        "notes": { "type": "string" },
+        "isDischarged": { "type": "boolean" },
+        "dischargeDate": { "type": "string" },
+        "medications": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["userId", "name", "dob", "age", "mrn", "isDischarged", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/shares/{shareId}": {
+      "schema": { "$ref": "#/entities/Share" },
+      "description": "Global shares collection. Document ID MUST be ownerId_sharedWithEmail"
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "User profile and roots."
+    },
+    "/users/{userId}/units/{unitId}": {
+      "schema": { "$ref": "#/entities/Unit" },
+      "description": "Units for a user."
+    },
+    "/users/{userId}/patients/{patientId}": {
+      "schema": { "$ref": "#/entities/Patient" },
+      "description": "Patients for a user."
+    }
+  }
+}
