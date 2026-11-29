@@ -196,7 +196,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ units, patients, onA
       </div>
 
       <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 mb-6">
-        <h3 className="text-lg font-bold text-slate-800 mb-4">Manage Units</h3>
+        <h3 className="text-lg font-bold text-slate-800 mb-4 flex items-center gap-2">
+           <svg className="w-5 h-5 text-indigo-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
+           </svg>
+           Audio task alarms
+        </h3>
+        
+        <div className="mb-6 p-4 bg-indigo-50 text-indigo-800 border border-indigo-200 rounded-lg text-sm font-medium">
+          <strong>How alarms work:</strong> To receive task reminders reliably on your device, please leave this application open in a browser tab (like Google Chrome). If your screen is locked but the browser tab is left open, you will receive an audio chime and an onscreen pop-up when a task is due.
+        </div>
+
+        <button 
+          onClick={async () => {
+            if ('Notification' in window) {
+              const permission = await Notification.requestPermission();
+              if (permission === 'granted') {
+                alert('In-app visual alarms enabled.');
+              }
+            } else {
+              alert('On-screen notifications not supported in this browser, but audio alarms will still work.');
+            }
+          }}
+          className="px-4 py-2 bg-indigo-600 text-white rounded-lg shadow font-bold hover:bg-indigo-700 transition-colors"
+        >
+          Enable In-App Alarms
+        </button>
+      </div>
+
+      <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 mb-6">
         
         <div className="flex gap-2 mb-6">
           <input 

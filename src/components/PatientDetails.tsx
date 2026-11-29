@@ -2,6 +2,12 @@ import React, { useState, useEffect } from 'react';
 import { ArrowLeft, Plus, Trash2, CheckSquare, Square, Clock, Activity, Syringe, Stethoscope, Pencil, X, Check, Bell, Wifi, WifiOff } from 'lucide-react';
 import { Patient, Unit, Note, Task, Medication } from '../types';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
+import { useData } from '../providers/DataProvider';
+import { useNotification } from '../providers/NotificationProvider';
+import { formatDateTime, formatDate, formatDob, getDaysSinceAdmission } from '../utils/dateFormatter';
+import { getOxygenationSelectClass, getOxygenationTextColorClass } from '../utils/colors';
+import { db, handleFirestoreError, OperationType } from '../firebase';
+import { collection, doc, query, orderBy, onSnapshot, addDoc, updateDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
 
 interface PatientDetailsProps {
   patient: Patient;
@@ -33,34 +39,42 @@ const getStatusHeaderColor = (status: Patient['status']) => {
   }
 };
 
-const formatDate = (isoString: string) => {
-  const d = new Date(isoString);
-  return d.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+
+const getLocalISOString = (date?: Date | string) => {
+  const d = date ? new Date(date) : new Date();
+  if (isNaN(d.getTime())) return '';
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().slice(0, 16);
 };
 
-const getDaysSinceAdmission = (ad?: string) => {
-  if (!ad) return null;
-  const admissionDate = new Date(ad);
-  if (isNaN(admissionDate.getTime())) return null;
-  
-  const today = new Date();
-  const adStart = Date.UTC(admissionDate.getFullYear(), admissionDate.getMonth(), admissionDate.getDate());
-  const todayStart = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
-  
-  const diffMs = todayStart - adStart;
-  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-  
-  return diffDays >= 0 ? diffDays : 0;
-};
+
+
 
 export const PatientDetails: React.FC<PatientDetailsProps> = ({ patient, onBack, onSave, units, initialScrollTarget }) => {
   const [formData, setFormData] = useState<Patient>({ ...patient });
   const isOnline = useNetworkStatus();
+  const { activeUserId } = useData();
+  const { notifyError } = useNotification();
+  
+  const [notes, setNotes] = useState<Note[]>(patient.notes || []);
+
+  useEffect(() => {
+    if (!activeUserId || !patient.id) return;
+    const notesRef = collection(db, 'users', activeUserId, 'patients', patient.id, 'notes');
+    const q = query(notesRef, orderBy('timestamp', 'desc'));
+    const unsub = onSnapshot(q, (snap) => {
+      setNotes(snap.docs.map(d => ({ id: d.id, ...d.data() } as Note)));
+    }, (err) => {
+      console.warn("Failed to fetch notes:", err);
+    });
+    return () => unsub();
+  }, [activeUserId, patient.id]);
 
   // Input states
   const [newNote, setNewNote] = useState('');
   const [newTask, setNewTask] = useState('');
-  const [newTaskAlarm, setNewTaskAlarm] = useState('');
+  const [newTaskAlarm, setNewTaskAlarm] = useState(() => getLocalISOString());
   const [newMedication, setNewMedication] = useState('');
   
   // Edit states
@@ -68,7 +82,7 @@ export const PatientDetails: React.FC<PatientDetailsProps> = ({ patient, onBack,
   const [editNoteText, setEditNoteText] = useState('');
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [editTaskText, setEditTaskText] = useState('');
-  const [editTaskAlarm, setEditTaskAlarm] = useState('');
+  const [editTaskAlarm, setEditTaskAlarm] = useState(() => getLocalISOString());
   const [editingMedicationId, setEditingMedicationId] = useState<string | null>(null);
   const [editMedicationText, setEditMedicationText] = useState('');
 
@@ -84,14 +98,16 @@ export const PatientDetails: React.FC<PatientDetailsProps> = ({ patient, onBack,
   }, [onSave]);
 
   useEffect(() => {
-    // Only execute if it's an actual change driven by the user
+    // Debounce input changes instead of autosaving aggressively into the database
+    // out of the useEffect closure in PatientDetails—it minimizes burst write operations
+    // under strict enterprise-Firestore limits.
     const timer = setTimeout(() => {
       try {
         onSaveRef.current(formData);
       } catch (e) {
         console.error('AutoSave failed:', e);
       }
-    }, 500);
+    }, 2000);
 
     return () => clearTimeout(timer);
   }, [formData]);
@@ -109,6 +125,25 @@ export const PatientDetails: React.FC<PatientDetailsProps> = ({ patient, onBack,
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
     const { name, value } = e.target;
+    
+    if (name === 'dob' || name === 'admissionDate') {
+        if (value && new Date(value) > new Date()) {
+            notifyError(`${name === 'dob' ? 'Date of Birth' : 'Admission Date'} cannot be in the future.`);
+            return;
+        }
+    }
+
+    if (name === 'history' && value.length > 50000) return;
+    if (name === 'allergies' && value.length > 1000) return;
+    if (name === 'cardNote' && value.length > 150) return;
+    if (name === 'diagnosis' && value.length > 500) return;
+    if (name === 'consultants' && value.length > 500) return;
+    if (name === 'physician' && value.length > 200) return;
+    if (name === 'nurse' && value.length > 200) return;
+    if (name === 'name' && value.length > 200) return;
+    if (name === 'bedNumber' && value.length > 50) return;
+    if (name === 'mrn' && value.length > 50) return;
+
     updateFormData(prev => {
       const next = { ...prev, [name]: value };
       if (name === 'dob') next.age = calculateAge(value);
@@ -118,18 +153,24 @@ export const PatientDetails: React.FC<PatientDetailsProps> = ({ patient, onBack,
 
   // --- Actions ---
   const handleAddNote = () => {
-    if (!newNote.trim()) return;
-    const note: Note = {
-      id: `n_${Date.now()}`,
+    if (!newNote.trim() || !activeUserId) return;
+    addDoc(collection(db, 'users', activeUserId, 'patients', patient.id, 'notes'), {
       text: newNote,
       timestamp: new Date().toISOString()
-    };
-    updateFormData(prev => ({ ...prev, notes: [note, ...prev.notes] }));
+    }).catch(err => {
+      notifyError("Failed to save note.", err);
+      handleFirestoreError(err, OperationType.CREATE, `users/${activeUserId}/patients/${patient.id}/notes`);
+    });
     setNewNote('');
   };
 
   const handleDeleteNote = (noteId: string) => {
-    updateFormData(prev => ({ ...prev, notes: prev.notes.filter(n => n.id !== noteId) }));
+    if (!activeUserId || noteId.startsWith('n_')) return; // temp mock ID skip
+    deleteDoc(doc(db, 'users', activeUserId, 'patients', patient.id, 'notes', noteId))
+      .catch(err => {
+          notifyError("Failed to delete note.", err);
+          handleFirestoreError(err, OperationType.DELETE, `users/${activeUserId}/patients/${patient.id}/notes/${noteId}`);
+      });
   };
 
   const startEditNote = (note: Note) => {
@@ -138,18 +179,24 @@ export const PatientDetails: React.FC<PatientDetailsProps> = ({ patient, onBack,
   };
 
   const saveEditNote = (noteId: string) => {
-    if (!editNoteText.trim()) return;
-    updateFormData(prev => ({
-      ...prev,
-      notes: prev.notes.map(n => n.id === noteId ? { ...n, text: editNoteText } : n)
-    }));
+    if (!editNoteText.trim() || !activeUserId || noteId.startsWith('n_')) return;
+    updateDoc(doc(db, 'users', activeUserId, 'patients', patient.id, 'notes', noteId), {
+      text: editNoteText
+    }).catch(err => {
+        notifyError("Failed to save edited note.", err);
+        handleFirestoreError(err, OperationType.UPDATE, `users/${activeUserId}/patients/${patient.id}/notes/${noteId}`)
+    });
     setEditingNoteId(null);
   };
 
   const handleAddTask = () => {
     if (!newTask.trim()) return;
+    if (formData.tasks && formData.tasks.length >= 100) {
+        notifyError("Too many tasks. Maximum limit is 100.");
+        return;
+    }
     const task: Task = {
-      id: `t_${Date.now()}`,
+      id: `t_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
       text: newTask,
       timestamp: new Date().toISOString(),
       completed: false,
@@ -157,7 +204,7 @@ export const PatientDetails: React.FC<PatientDetailsProps> = ({ patient, onBack,
     };
     updateFormData(prev => ({ ...prev, tasks: [task, ...prev.tasks] }));
     setNewTask('');
-    setNewTaskAlarm('');
+    setNewTaskAlarm(getLocalISOString());
   };
 
   const handleToggleTask = (taskId: string) => {
@@ -174,7 +221,7 @@ export const PatientDetails: React.FC<PatientDetailsProps> = ({ patient, onBack,
   const startEditTask = (task: Task) => {
     setEditingTaskId(task.id);
     setEditTaskText(task.text);
-    setEditTaskAlarm(task.alarmTime ? new Date(task.alarmTime).toISOString().slice(0, 16) : '');
+    setEditTaskAlarm(task.alarmTime ? getLocalISOString(task.alarmTime) : getLocalISOString());
   };
 
   const saveEditTask = (taskId: string) => {
@@ -192,6 +239,10 @@ export const PatientDetails: React.FC<PatientDetailsProps> = ({ patient, onBack,
 
   const handleAddMedication = () => {
     if (!newMedication.trim()) return;
+    if (formData.medications && formData.medications.length >= 100) {
+        notifyError("Too many medications. Maximum limit is 100.");
+        return;
+    }
     const med = {
       id: `m_${Date.now()}`,
       name: newMedication
@@ -298,11 +349,11 @@ export const PatientDetails: React.FC<PatientDetailsProps> = ({ patient, onBack,
                 </div>
                 <div className="space-y-1.5 sm:col-span-2">
                   <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Patient Name</label>
-                  <input type="text" name="name" value={formData.name} onChange={handleChange} className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder="Enter patient name..." />
+                  <input type="text" name="name" maxLength={200} value={formData.name} onChange={handleChange} className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder="Enter patient name..." />
                 </div>
                 <div className="space-y-1.5 sm:col-span-2">
                   <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Bed Number</label>
-                  <input type="text" name="bedNumber" value={formData.bedNumber || ''} onChange={handleChange} className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder="Enter bed number (e.g. 104A)..." />
+                  <input type="text" name="bedNumber" maxLength={50} value={formData.bedNumber || ''} onChange={handleChange} className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder="Enter bed number (e.g. 104A)..." />
                 </div>
                 <div className="space-y-1.5">
                   <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Date of Birth</label>
@@ -314,13 +365,13 @@ export const PatientDetails: React.FC<PatientDetailsProps> = ({ patient, onBack,
                 </div>
                 <div className="space-y-1.5 sm:col-span-2">
                   <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Medical Record Number (MRN)</label>
-                  <input type="text" name="mrn" value={formData.mrn} onChange={handleChange} className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder="Enter MRN..." />
+                  <input type="text" name="mrn" maxLength={50} value={formData.mrn} onChange={handleChange} className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder="Enter MRN..." />
                 </div>
                 <div className="space-y-1.5 sm:col-span-2">
                   <div className="flex items-center justify-between">
                     <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Admission Date</label>
-                    {formData.admissionDate && (
-                      <span className="text-[10px] font-black text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded-full uppercase tracking-tight">
+                    {formData.admissionDate && getDaysSinceAdmission(formData.admissionDate) !== null && (
+                      <span className="text-[10px] font-black text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded-full uppercase tracking-tight whitespace-nowrap">
                         Day {getDaysSinceAdmission(formData.admissionDate)}
                       </span>
                     )}
@@ -329,23 +380,34 @@ export const PatientDetails: React.FC<PatientDetailsProps> = ({ patient, onBack,
                 </div>
                 <div className="space-y-1.5 sm:col-span-2">
                   <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Attending Physician</label>
-                  <input type="text" name="physician" value={formData.physician} onChange={handleChange} className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder="Dr. XYZ" />
+                  <input type="text" name="physician" maxLength={200} value={formData.physician} onChange={handleChange} className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder="Dr. XYZ" />
                 </div>
                 <div className="space-y-1.5 sm:col-span-2">
                   <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Consultants</label>
-                  <input type="text" name="consultants" value={formData.consultants || ''} onChange={handleChange} className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder="Dr. ABC, Dr. DEF" />
+                  <input type="text" name="consultants" maxLength={500} value={formData.consultants || ''} onChange={handleChange} className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder="Dr. ABC, Dr. DEF" />
                 </div>
                 <div className="space-y-1.5 sm:col-span-2">
                   <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Nurse</label>
-                  <input type="text" name="nurse" value={formData.nurse || ''} onChange={handleChange} className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder="Nurse name..." />
+                  <input type="text" name="nurse" maxLength={200} value={formData.nurse || ''} onChange={handleChange} className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none transition-all" placeholder="Nurse name..." />
                 </div>
                 <div className="space-y-1.5 sm:col-span-2">
                   <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Primary Diagnosis</label>
-                  <textarea name="diagnosis" value={formData.diagnosis} onChange={handleChange} rows={2} className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none transition-all resize-none" placeholder="Enter diagnosis..." />
+                  <textarea name="diagnosis" maxLength={500} value={formData.diagnosis} onChange={handleChange} rows={2} className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none transition-all resize-none" placeholder="Enter diagnosis..." />
                 </div>
                 <div className="space-y-1.5 sm:col-span-2">
                   <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Medical/Surgical History</label>
-                  <textarea name="history" value={formData.history || ''} onChange={handleChange} rows={3} className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none transition-all resize-y" placeholder="Enter medical and surgical history..." />
+                  <textarea name="history" maxLength={50000} value={formData.history || ''} onChange={handleChange} rows={3} className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none transition-all resize-y" placeholder="Enter medical and surgical history..." />
+                </div>
+                <div className="space-y-1.5 sm:col-span-2">
+                  <label className="text-xs font-bold text-red-500 uppercase tracking-wider flex items-center gap-1.5"><Activity className="w-3.5 h-3.5"/> Allergies</label>
+                  <textarea name="allergies" maxLength={1000} value={formData.allergies || ''} onChange={handleChange} rows={2} className="w-full p-2.5 bg-red-50/50 border border-red-100 rounded-lg text-sm font-medium focus:ring-2 focus:ring-red-400 outline-none transition-all resize-y text-red-900 placeholder:text-red-300" placeholder="NKA (No Known Allergies) if none" />
+                </div>
+                <div className="space-y-1.5 sm:col-span-2">
+                  <div className="flex justify-between items-center text-xs font-bold text-slate-500 uppercase tracking-wider">
+                    <label>Note</label>
+                    <span className="text-[10px] font-bold text-slate-400 lowercase italic">{(formData.cardNote || '').length}/150 characters</span>
+                  </div>
+                  <textarea name="cardNote" maxLength={150} value={formData.cardNote || ''} onChange={handleChange} rows={2} className="w-full p-2.5 bg-amber-50/10 border border-amber-100 rounded-lg text-sm font-medium focus:ring-2 focus:ring-amber-400 outline-none transition-all resize-y text-slate-800 placeholder:text-slate-400" placeholder="Enter brief notes that will appear directly on the patient's card..." />
                 </div>
               </div>
             </div>
@@ -364,11 +426,11 @@ export const PatientDetails: React.FC<PatientDetailsProps> = ({ patient, onBack,
                 </div>
                 <div className="space-y-1.5">
                   <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Oxygenation</label>
-                  <select name="oxygenationStatus" value={formData.oxygenationStatus} onChange={handleChange} className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none">
-                    <option value="Room Air">Room Air</option>
-                    <option value="Oxygenated">Oxygenated</option>
-                    <option value="Intubated">Intubated</option>
-                    <option value="Tracheostomy">Tracheostomy</option>
+                  <select name="oxygenationStatus" value={formData.oxygenationStatus} onChange={handleChange} className={`w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-medium outline-none ${getOxygenationSelectClass(formData.oxygenationStatus)}`}>
+                    <option value="Room Air" className={getOxygenationTextColorClass('Room Air')}>Room Air</option>
+                    <option value="Oxygenated" className={getOxygenationTextColorClass('Oxygenated')}>Oxygenated</option>
+                    <option value="Intubated" className={getOxygenationTextColorClass('Intubated')}>Intubated</option>
+                    <option value="Tracheostomy" className={getOxygenationTextColorClass('Tracheostomy')}>Tracheostomy</option>
                   </select>
                 </div>
                 <div className="space-y-1.5 sm:col-span-2">
@@ -395,6 +457,7 @@ export const PatientDetails: React.FC<PatientDetailsProps> = ({ patient, onBack,
             <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-3 sm:p-4 flex gap-2 sm:gap-3 items-center">
               <input 
                 type="text"
+                maxLength={200}
                 value={newMedication}
                 onChange={(e) => setNewMedication(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && handleAddMedication()}
@@ -424,6 +487,7 @@ export const PatientDetails: React.FC<PatientDetailsProps> = ({ patient, onBack,
                           <div className="flex items-center gap-2 mb-1 w-full">
                             <input 
                               type="text" 
+                              maxLength={200}
                               value={editMedicationText}
                               onChange={(e) => setEditMedicationText(e.target.value)}
                               onKeyDown={(e) => e.key === 'Enter' && saveEditMedication(med.id)}
@@ -451,17 +515,17 @@ export const PatientDetails: React.FC<PatientDetailsProps> = ({ patient, onBack,
                         <div className="flex items-center gap-1 shrink-0 ml-auto">
                           <button 
                             onClick={() => startEditMedication(med)}
-                            className="text-slate-400 hover:text-emerald-600 p-1.5 rounded-lg hover:bg-emerald-50 transition-colors"
+                            className="text-slate-400 hover:text-emerald-600 p-2.5 sm:p-1.5 rounded-lg hover:bg-emerald-50 transition-colors"
                             aria-label="Edit medication"
                           >
-                            <Pencil className="w-4 h-4" />
+                            <Pencil className="w-5 h-5 sm:w-4 sm:h-4" />
                           </button>
                           <button 
                             onClick={() => handleDeleteMedication(med.id)}
-                            className="text-slate-400 hover:text-red-500 p-1.5 rounded-lg hover:bg-red-50 transition-colors"
+                            className="text-slate-400 hover:text-red-500 p-2.5 sm:p-1.5 rounded-lg hover:bg-red-50 transition-colors"
                             aria-label="Delete medication"
                           >
-                            <Trash2 className="w-4 h-4" />
+                            <Trash2 className="w-5 h-5 sm:w-4 sm:h-4" />
                           </button>
                         </div>
                       )}
@@ -484,6 +548,7 @@ export const PatientDetails: React.FC<PatientDetailsProps> = ({ patient, onBack,
               <div className="flex flex-col gap-3">
                 <textarea 
                   value={newNote}
+                  maxLength={50000}
                   onChange={(e) => setNewNote(e.target.value)}
                   placeholder="Type a new clinical note here..."
                   className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm min-h-[80px] outline-none focus:ring-2 focus:ring-indigo-500 transition-all resize-y"
@@ -501,16 +566,17 @@ export const PatientDetails: React.FC<PatientDetailsProps> = ({ patient, onBack,
             </div>
 
             <div className="space-y-4">
-              {formData.notes.length === 0 ? (
+              {notes.length === 0 ? (
                 <p className="text-center text-slate-500 text-sm py-4 font-medium bg-white rounded-xl border border-dashed border-slate-200">No clinical notes recorded yet.</p>
               ) : (
-                formData.notes.map(note => (
+                notes.map(note => (
                   <article key={note.id} className="bg-white p-4 rounded-xl shadow-sm border border-slate-200 hover:border-slate-300 transition-colors group">
                     <div className="flex justify-between items-start gap-4">
                       {editingNoteId === note.id ? (
                         <div className="flex-1 space-y-3">
                           <textarea 
                             value={editNoteText}
+                            maxLength={50000}
                             onChange={(e) => setEditNoteText(e.target.value)}
                             className="w-full p-3 bg-indigo-50/50 border border-indigo-200 rounded-xl text-sm min-h-[80px] outline-none focus:ring-2 focus:ring-indigo-500 transition-all resize-y text-slate-800"
                             autoFocus
@@ -529,7 +595,7 @@ export const PatientDetails: React.FC<PatientDetailsProps> = ({ patient, onBack,
                           <p className="text-sm text-slate-800 leading-relaxed whitespace-pre-wrap">{note.text}</p>
                           <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-400">
                             <Clock className="w-3.5 h-3.5" />
-                            Created: {formatDate(note.timestamp)}
+                            Created: {formatDateTime(note.timestamp)}
                           </div>
                         </div>
                       )}
@@ -538,17 +604,17 @@ export const PatientDetails: React.FC<PatientDetailsProps> = ({ patient, onBack,
                         <div className="flex items-center gap-1">
                           <button 
                             onClick={() => startEditNote(note)}
-                            className="text-slate-400 hover:text-indigo-600 p-1.5 rounded-lg hover:bg-indigo-50 transition-colors"
+                            className="text-slate-400 hover:text-indigo-600 p-2.5 sm:p-1.5 rounded-lg hover:bg-indigo-50 transition-colors"
                             aria-label="Edit note"
                           >
-                            <Pencil className="w-4 h-4" />
+                            <Pencil className="w-5 h-5 sm:w-4 sm:h-4" />
                           </button>
                           <button 
                             onClick={() => handleDeleteNote(note.id)}
-                            className="text-slate-400 hover:text-red-500 p-1.5 rounded-lg hover:bg-red-50 transition-colors"
+                            className="text-slate-400 hover:text-red-500 p-2.5 sm:p-1.5 rounded-lg hover:bg-red-50 transition-colors"
                             aria-label="Delete note"
                           >
-                            <Trash2 className="w-4 h-4" />
+                            <Trash2 className="w-5 h-5 sm:w-4 sm:h-4" />
                           </button>
                         </div>
                       )}
@@ -570,7 +636,11 @@ export const PatientDetails: React.FC<PatientDetailsProps> = ({ patient, onBack,
             <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-3 sm:p-4 flex flex-col sm:flex-row gap-2 sm:gap-3 items-center">
               <input 
                 type="text"
+                maxLength={200}
                 value={newTask}
+                onFocus={() => {
+                  if (!newTask) setNewTaskAlarm(getLocalISOString());
+                }}
                 onChange={(e) => setNewTask(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && handleAddTask()}
                 placeholder="Add a new task..."
@@ -580,6 +650,12 @@ export const PatientDetails: React.FC<PatientDetailsProps> = ({ patient, onBack,
                 <input
                   type="datetime-local"
                   value={newTaskAlarm}
+                  onFocus={() => {
+                    if (!newTask) setNewTaskAlarm(getLocalISOString());
+                  }}
+                  onClick={() => {
+                    if (!newTask) setNewTaskAlarm(getLocalISOString());
+                  }}
                   onChange={(e) => setNewTaskAlarm(e.target.value)}
                   className="flex-1 sm:flex-none p-2 bg-slate-50 border border-slate-200 rounded-lg text-sm outline-none focus:ring-2 focus:ring-indigo-500 transition-all text-slate-600 font-medium cursor-pointer"
                   title="Set Reminder/Alarm"
@@ -601,74 +677,77 @@ export const PatientDetails: React.FC<PatientDetailsProps> = ({ patient, onBack,
               ) : (
                 <ul className="divide-y divide-slate-100">
                   {[...formData.tasks].sort((a, b) => Number(a.completed) - Number(b.completed) || new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()).map(task => (
-                    <li key={task.id} className={`flex items-start gap-3 p-4 transition-colors group hover:bg-slate-50 ${task.completed ? 'bg-slate-50/50 opacity-75' : ''}`}>
-                      <button 
-                        onClick={() => handleToggleTask(task.id)}
-                        className="mt-0.5 text-slate-400 hover:text-indigo-600 transition-colors shrink-0"
-                      >
-                        {task.completed ? <CheckSquare className="w-5 h-5 text-emerald-500" /> : <Square className="w-5 h-5" />}
-                      </button>
-                      
-                      <div className="flex-1 flex flex-col min-w-0">
-                        {editingTaskId === task.id ? (
-                          <div className="flex flex-col sm:flex-row items-center gap-2 mb-1">
-                            <input 
-                              type="text" 
-                              value={editTaskText}
-                              onChange={(e) => setEditTaskText(e.target.value)}
-                              onKeyDown={(e) => e.key === 'Enter' && saveEditTask(task.id)}
-                              className="w-full sm:flex-1 p-1.5 text-sm font-semibold border-b-2 border-indigo-500 outline-none bg-indigo-50/50 text-slate-800 rounded-t-sm"
-                              autoFocus
-                            />
-                            <div className="flex items-center gap-2 w-full sm:w-auto">
-                              <input
-                                type="datetime-local"
-                                value={editTaskAlarm}
-                                onChange={(e) => setEditTaskAlarm(e.target.value)}
-                                className="flex-1 sm:flex-none p-1 border-b-2 border-indigo-500 bg-indigo-50/50 text-slate-700 text-xs outline-none"
+                    <li key={task.id} className={`flex flex-col sm:flex-row sm:items-start gap-3 p-4 transition-colors group hover:bg-slate-50 ${task.completed ? 'bg-slate-50/50' : ''}`}>
+                      <div className="flex flex-1 min-w-0 gap-3">
+                        <button 
+                          onClick={() => handleToggleTask(task.id)}
+                          className="mt-0.5 text-slate-400 hover:text-indigo-600 transition-colors shrink-0"
+                        >
+                          {task.completed ? <CheckSquare className="w-6 h-6 sm:w-5 sm:h-5 text-emerald-500" /> : <Square className="w-6 h-6 sm:w-5 sm:h-5" />}
+                        </button>
+                        
+                        <div className="flex-1 flex flex-col min-w-0">
+                          {editingTaskId === task.id ? (
+                            <div className="flex flex-col xl:flex-row items-center gap-2 mb-1">
+                              <input 
+                                type="text" 
+                                maxLength={200}
+                                value={editTaskText}
+                                onChange={(e) => setEditTaskText(e.target.value)}
+                                onKeyDown={(e) => e.key === 'Enter' && saveEditTask(task.id)}
+                                className="w-full xl:flex-1 p-2 xl:p-1.5 text-sm font-semibold border-b-2 border-indigo-500 outline-none bg-indigo-50/50 text-slate-800 rounded-t-sm"
+                                autoFocus
                               />
-                              <button onClick={() => saveEditTask(task.id)} className="text-indigo-600 hover:text-indigo-800 p-1.5 hover:bg-indigo-50 rounded-lg">
-                                <Check className="w-4 h-4" />
-                              </button>
-                              <button onClick={() => setEditingTaskId(null)} className="text-slate-400 hover:text-slate-600 p-1.5 hover:bg-slate-200 rounded-lg">
-                                <X className="w-4 h-4" />
-                              </button>
+                              <div className="flex items-center gap-2 w-full xl:w-auto">
+                                <input
+                                  type="datetime-local"
+                                  value={editTaskAlarm}
+                                  onChange={(e) => setEditTaskAlarm(e.target.value)}
+                                  className="flex-1 xl:flex-none p-2 xl:p-1 border-b-2 border-indigo-500 bg-indigo-50/50 text-slate-700 text-sm xl:text-xs outline-none"
+                                />
+                                <button onClick={() => saveEditTask(task.id)} className="text-indigo-600 hover:text-indigo-800 p-2 xl:p-1.5 hover:bg-indigo-50 rounded-lg">
+                                  <Check className="w-5 h-5 xl:w-4 xl:h-4" />
+                                </button>
+                                <button onClick={() => setEditingTaskId(null)} className="text-slate-400 hover:text-slate-600 p-2 xl:p-1.5 hover:bg-slate-200 rounded-lg">
+                                  <X className="w-5 h-5 xl:w-4 xl:h-4" />
+                                </button>
+                              </div>
                             </div>
-                          </div>
-                        ) : (
-                          <span className={`text-sm font-semibold break-words pr-2 ${task.completed ? 'text-slate-500 line-through' : 'text-slate-800'}`}>
-                            {task.text}
-                          </span>
-                        )}
-                        <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mt-1 flex flex-wrap items-center gap-2">
-                          <span className="flex items-center gap-1">
-                            <Clock className="w-3 h-3" />
-                            Added: {formatDate(task.timestamp)}
-                          </span>
-                          {task.alarmTime && (
-                           <span className={`flex items-center gap-1 px-1.5 py-0.5 rounded ${new Date(task.alarmTime) < new Date() && !task.completed ? 'bg-red-100 text-red-600' : 'bg-indigo-100 text-indigo-600'}`}>
-                             <Bell className="w-3 h-3" />
-                             {formatDate(task.alarmTime)}
-                           </span>
+                          ) : (
+                            <span className={`text-base sm:text-sm font-semibold break-words pr-2 ${task.completed ? 'text-slate-500 line-through' : 'text-slate-800'}`}>
+                              {task.text}
+                            </span>
                           )}
-                        </span>
+                          <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mt-1 flex flex-wrap items-center gap-2">
+                            <span className="flex items-center gap-1">
+                              <Clock className="w-3.5 h-3.5" />
+                              Added: {formatDateTime(task.timestamp)}
+                            </span>
+                            {task.alarmTime && (
+                             <span className={`flex items-center gap-1 px-1.5 py-0.5 rounded border transition-all ${new Date(task.alarmTime).getTime() < Date.now() ? 'bg-red-50 text-red-600 border-red-100 shadow-sm' : 'bg-purple-50 text-purple-600 border-purple-100'}`}>
+                                <Bell className="w-3.5 h-3.5" />
+                                {formatDateTime(task.alarmTime)}
+                              </span>
+                            )}
+                          </span>
+                        </div>
                       </div>
                       
                       {editingTaskId !== task.id && (
-                        <div className="flex items-center gap-1 shrink-0">
+                        <div className="flex items-center justify-end sm:justify-start gap-6 sm:gap-2 shrink-0 border-t border-slate-100 sm:border-t-0 mt-3 sm:mt-0 pt-3 sm:pt-0">
                           <button 
                             onClick={() => startEditTask(task)}
-                            className="text-slate-400 hover:text-indigo-600 p-1.5 rounded-lg hover:bg-indigo-50 transition-colors"
+                            className="text-slate-400 hover:text-indigo-600 p-2 sm:p-1.5 rounded-lg hover:bg-indigo-50 transition-colors"
                             aria-label="Edit task"
                           >
-                            <Pencil className="w-4 h-4" />
+                            <Pencil className="w-5 h-5 sm:w-4 sm:h-4" />
                           </button>
                           <button 
                             onClick={() => handleDeleteTask(task.id)}
-                            className="text-slate-400 hover:text-red-500 p-1.5 rounded-lg hover:bg-red-50 transition-colors"
+                            className="text-slate-400 hover:text-red-500 p-2 sm:p-1.5 rounded-lg hover:bg-red-50 transition-colors"
                             aria-label="Delete task"
                           >
-                            <Trash2 className="w-4 h-4" />
+                            <Trash2 className="w-5 h-5 sm:w-4 sm:h-4" />
                           </button>
                         </div>
                       )}

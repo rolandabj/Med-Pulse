@@ -32,7 +32,11 @@ service cloud.firestore {
     }
 
     function isSafeTasksList(data) {
-      return !('tasks' in data.keys()) || (data.tasks is string && data.tasks.size() <= 500000);
+      return !('tasks' in data.keys()) || (data.tasks is list && data.tasks.size() <= 100);
+    }
+    
+    function isSafeMedicationsList(data) {
+      return !('medications' in data.keys()) || (data.medications is list && data.medications.size() <= 100);
     }
 
     function isValidUnit(data, userId) {
@@ -58,9 +62,13 @@ service cloud.firestore {
       return !('consultants' in data.keys()) || (data.consultants is string && data.consultants.size() <= 500);
     }
 
+    function isValidStringOption(data, key, maxLen) {
+        return !(key in data.keys()) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
     function isValidPatientBase(data, userId) {
       return data.keys().hasAll(['userId', 'name', 'dob', 'age', 'mrn', 'isDischarged', 'createdAt', 'updatedAt'])
-             && data.keys().size() <= 30
+             && data.keys().size() <= 31
              && data.userId == userId
              && data.name is string && data.name.size() <= 200
              && data.dob is string && data.dob.size() <= 50
@@ -69,6 +77,20 @@ service cloud.firestore {
              && data.isDischarged is bool
              && data.createdAt == request.time
              && data.updatedAt == request.time
+             && isValidStringOption(data, 'admissionDate', 50)
+             && isValidStringOption(data, 'unitId', 128)
+             && isValidStringOption(data, 'diagnosis', 500)
+             && isValidStringOption(data, 'physician', 200)
+             && isValidStringOption(data, 'codeStatus', 100)
+             && isValidStringOption(data, 'oxygenationStatus', 100)
+             && isValidStringOption(data, 'status', 100)
+             && isValidStringOption(data, 'bedNumber', 50)
+             && isValidStringOption(data, 'history', 50000)
+             && isValidStringOption(data, 'allergies', 1000)
+             && isValidStringOption(data, 'cardNote', 150)
+             && isValidStringOption(data, 'nurse', 200)
+             && isSafeTasksList(data)
+             && isSafeMedicationsList(data)
              && isSafeConsultantsList(data);
     }
 
@@ -81,7 +103,28 @@ service cloud.firestore {
              && data.isDischarged is bool
              && data.createdAt == existing().createdAt
              && data.updatedAt == request.time
+             && isValidStringOption(data, 'admissionDate', 50)
+             && isValidStringOption(data, 'unitId', 128)
+             && isValidStringOption(data, 'diagnosis', 500)
+             && isValidStringOption(data, 'physician', 200)
+             && isValidStringOption(data, 'codeStatus', 100)
+             && isValidStringOption(data, 'oxygenationStatus', 100)
+             && isValidStringOption(data, 'status', 100)
+             && isValidStringOption(data, 'bedNumber', 50)
+             && isValidStringOption(data, 'history', 50000)
+             && isValidStringOption(data, 'allergies', 1000)
+             && isValidStringOption(data, 'cardNote', 150)
+             && isValidStringOption(data, 'nurse', 200)
+             && isSafeTasksList(data)
+             && isSafeMedicationsList(data)
              && isSafeConsultantsList(data);
+    }
+
+    function isValidNote(data) {
+      return data.keys().hasAll(['text', 'timestamp'])
+             && data.keys().size() <= 2
+             && data.text is string && data.text.size() <= 50000
+             && data.timestamp is string && data.timestamp.size() <= 50;
     }
 
     function isValidShare(data) {
@@ -103,7 +146,7 @@ service cloud.firestore {
 
     match /users/{userId} {
       allow get: if isVerified() && isOwnerOrShared(userId);
-      allow list: if isVerified() && isOwner(userId); // list users will be denied unless userId is matching path, which is weird, but we don't list users.
+      allow list: if isVerified() && isOwner(userId); // list users will be denied unless userId is matching path
       
       allow create: if isVerified() && isOwner(userId) && isValidId(userId) && isValidUserConfig(incoming());
       
@@ -127,11 +170,26 @@ service cloud.firestore {
         allow get: if isVerified() && isOwnerOrShared(userId) && isValidId(patientId);
         allow list: if isVerified() && isOwnerOrShared(userId) && resource.data.userId == userId; // added resource.data strict check
         allow create: if isVerified() && isOwnerOrShared(userId) && isValidId(patientId) && isValidPatientBase(incoming(), userId);
-        // Patients have many optional keys, allow any update except immutable
+        
+        // Fix for Update-gap vulnerabilities explicitly defining allowed keys
         allow update: if isVerified() && isOwnerOrShared(userId) && isValidId(patientId) && isValidPatientUpdate(incoming(), userId) && (
-          !incoming().diff(existing()).affectedKeys().hasAny(['userId', 'createdAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'unitId', 'name', 'dob', 'age', 'mrn', 'admissionDate', 'isDischarged', 'diagnosis', 'physician', 
+            'codeStatus', 'oxygenationStatus', 'status', 'bedNumber', 'history', 'allergies', 'cardNote',
+            'consultants', 'nurse', 'tasks', 'medications', 'updatedAt'
+          ])
         );
         allow delete: if isVerified() && isOwnerOrShared(userId) && isValidId(patientId);
+
+        match /notes/{noteId} {
+          allow get: if isVerified() && isOwnerOrShared(userId) && isValidId(patientId) && isValidId(noteId);
+          allow list: if isVerified() && isOwnerOrShared(userId) && isValidId(patientId);
+          allow create: if isVerified() && isOwnerOrShared(userId) && isValidId(patientId) && isValidId(noteId) && isValidNote(incoming()) && exists(/databases/$(database)/documents/users/$(userId)/patients/$(patientId));
+          allow update: if isVerified() && isOwnerOrShared(userId) && isValidId(patientId) && isValidId(noteId) && isValidNote(incoming()) && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['text'])
+          );
+          allow delete: if isVerified() && isOwnerOrShared(userId) && isValidId(patientId) && isValidId(noteId);
+        }
       }
     }
   }

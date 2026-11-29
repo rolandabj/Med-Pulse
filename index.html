@@ -11,12 +11,6 @@
   <body>
     <div id="root"></div>
     <script>
-      window.deferredPrompt = null;
-      window.addEventListener('beforeinstallprompt', (e) => {
-        e.preventDefault();
-        window.deferredPrompt = e;
-        window.dispatchEvent(new Event('app:beforeinstallprompt'));
-      });
       try {
         const originalFetch = window.fetch;
         Object.defineProperty(window, 'fetch', {
@@ -24,11 +18,28 @@
           enumerable: true,
           get: () => originalFetch,
           set: (val) => {
-            // Silently block attempts to overwrite fetch
+            console.warn('Silently blocked attempt to overwrite window.fetch');
           }
         });
       } catch (e) {
         console.warn('Could not redefine window.fetch property:', e);
+      }
+      
+      window.deferredPrompt = null;
+      window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault();
+        window.deferredPrompt = e;
+        window.dispatchEvent(new Event('app:beforeinstallprompt'));
+      });
+      
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+          navigator.serviceWorker.register('/sw.js').then(reg => {
+            reg.update();
+          }).catch(error => {
+            console.error('ServiceWorker registration failed: ', error);
+          });
+        });
       }
     </script>
     <script type="module" src="/src/main.tsx"></script>

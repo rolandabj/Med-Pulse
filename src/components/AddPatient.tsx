@@ -1,6 +1,10 @@
 import React, { useState } from 'react';
-import { UserPlus, Save, Plus, Trash2, CheckSquare, Square, Clock, Activity, Wind, Syringe, Stethoscope, X } from 'lucide-react';
+import { UserPlus, Save, Plus, Trash2, CheckSquare, Square, Clock, Activity, Syringe, Stethoscope, X } from 'lucide-react';
 import { Patient, Unit, CodeStatus, OxygenationStatus, PatientStatus } from '../types';
+import { useNotification } from '../providers/NotificationProvider';
+import { useData } from '../providers/DataProvider';
+import { formatDateTime } from '../utils/dateFormatter';
+import { getOxygenationSelectClass, getOxygenationTextColorClass } from '../utils/colors';
 
 interface AddPatientProps {
   onAdd: (patient: Patient) => void;
@@ -10,6 +14,8 @@ interface AddPatientProps {
 }
 
 export const AddPatient: React.FC<AddPatientProps> = ({ onAdd, onCancel, units, setHasUnsavedChanges }) => {
+  const { notifyError } = useNotification();
+  const { patients } = useData();
   const [unitId, setUnitId] = useState(units[0]?.id || '');
   const [name, setName] = useState('');
   const [bedNumber, setBedNumber] = useState('');
@@ -26,6 +32,8 @@ export const AddPatient: React.FC<AddPatientProps> = ({ onAdd, onCancel, units, 
   const [consultants, setConsultants] = useState('');
   const [nurse, setNurse] = useState('');
   const [history, setHistory] = useState('');
+  const [allergies, setAllergies] = useState('');
+  const [cardNote, setCardNote] = useState('');
 
   const getDaysSinceAdmission = (ad?: string) => {
     if (!ad) return null;
@@ -60,18 +68,30 @@ export const AddPatient: React.FC<AddPatientProps> = ({ onAdd, onCancel, units, 
     }
   };
 
-  const [tasks, setTasks] = useState<{ id: string; text: string }[]>([]);
+  const getLocalISOString = (date?: Date | string) => {
+    const d = date ? new Date(date) : new Date();
+    if (isNaN(d.getTime())) return '';
+    d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+    return d.toISOString().slice(0, 16);
+  };
+
+  const [tasks, setTasks] = useState<{ id: string; text: string; alarmTime?: string }[]>([]);
   const [notes, setNotes] = useState<{ id: string; text: string }[]>([]);
   const [medications, setMedications] = useState<{ id: string; name: string }[]>([]);
   
   const [newTaskText, setNewTaskText] = useState('');
+  const [newTaskAlarm, setNewTaskAlarm] = useState(() => getLocalISOString());
   const [newNoteText, setNewNoteText] = useState('');
   const [newMedicationText, setNewMedicationText] = useState('');
 
   const [editingMedicationId, setEditingMedicationId] = useState<string | null>(null);
   const [editingMedicationText, setEditingMedicationText] = useState('');
 
-  const isDirty = Boolean(name || bedNumber || mrn || admissionDate || dob || physician || diagnosis || history || consultants || nurse || tasks.length > 0 || notes.length > 0 || medications.length > 0);
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
+  const [editingTaskText, setEditingTaskText] = useState('');
+  const [editingTaskAlarm, setEditingTaskAlarm] = useState('');
+
+  const isDirty = Boolean(name || bedNumber || mrn || admissionDate || dob || physician || diagnosis || history || allergies || cardNote || consultants || nurse || tasks.length > 0 || notes.length > 0 || medications.length > 0);
 
   React.useEffect(() => {
     if (setHasUnsavedChanges) {
@@ -81,9 +101,23 @@ export const AddPatient: React.FC<AddPatientProps> = ({ onAdd, onCancel, units, 
 
   const handleAddTask = () => {
     if (newTaskText.trim()) {
-      setTasks([...tasks, { id: Math.random().toString(36).substr(2, 9), text: newTaskText.trim() }]);
+      setTasks([...tasks, { id: Math.random().toString(36).substr(2, 9), text: newTaskText.trim(), alarmTime: newTaskAlarm ? new Date(newTaskAlarm).toISOString() : undefined }]);
       setNewTaskText('');
+      setNewTaskAlarm(getLocalISOString());
     }
+  };
+
+  const handleSaveTaskEdit = (id: string) => {
+    if (editingTaskText.trim()) {
+      setTasks(tasks.map(t => t.id === id ? { ...t, text: editingTaskText.trim(), alarmTime: editingTaskAlarm ? new Date(editingTaskAlarm).toISOString() : undefined } : t));
+    }
+    setEditingTaskId(null);
+  };
+
+  const startEditTask = (id: string, text: string, alarmTime?: string) => {
+    setEditingTaskId(id);
+    setEditingTaskText(text);
+    setEditingTaskAlarm(alarmTime ? getLocalISOString(alarmTime) : '');
   };
 
   const handleAddNote = () => {
@@ -126,15 +160,52 @@ export const AddPatient: React.FC<AddPatientProps> = ({ onAdd, onCancel, units, 
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name || !bedNumber) return;
+    if (!name || !bedNumber) {
+      notifyError("Please fill in the required fields: Name and Bed Number.");
+      return;
+    }
 
-    const timestamp = new Date().toLocaleString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit',
-      hour12: true
-    }).toUpperCase();
+    const isBedOccupied = patients.some(p => p.bedNumber === bedNumber && !p.isDischarged);
+    if (isBedOccupied) {
+      notifyError(`Bed ${bedNumber} is already occupied by an active patient.`);
+      return;
+    }
+
+    if (history.length > 50000) {
+      notifyError("History text is too long (max 50,000 characters).");
+      return;
+    }
+    if (allergies.length > 1000) {
+      notifyError("Allergies text is too long (max 1000 characters).");
+      return;
+    }
+    if (diagnosis.length > 500) {
+      notifyError("Diagnosis text is too long (max 500 characters).");
+      return;
+    }
+    if (physician.length > 200) {
+      notifyError("Physician name is too long (max 200 characters).");
+      return;
+    }
+    if (nurse.length > 200) {
+      notifyError("Nurse name is too long (max 200 characters).");
+      return;
+    }
+    if (consultants.length > 500) {
+      notifyError("Consultants text is too long (max 500 characters).");
+      return;
+    }
+
+    if (admissionDate && new Date(admissionDate) > new Date()) {
+        notifyError("Admission Date cannot be in the future.");
+        return;
+    }
+    if (dob && new Date(dob) > new Date()) {
+        notifyError("Date of Birth cannot be in the future.");
+        return;
+    }
+
+    const timestamp = formatDateTime(new Date());
 
     const newPatient: Patient = {
       id: Date.now().toString(),
@@ -150,6 +221,8 @@ export const AddPatient: React.FC<AddPatientProps> = ({ onAdd, onCancel, units, 
       nurse: nurse || 'Unassigned',
       diagnosis: diagnosis || 'Pending evaluation',
       history: history || 'No history provided',
+      allergies: allergies || 'NKA',
+      cardNote: cardNote || '',
       codeStatus,
       oxygenationStatus,
       status,
@@ -161,7 +234,8 @@ export const AddPatient: React.FC<AddPatientProps> = ({ onAdd, onCancel, units, 
         id: t.id || Math.random().toString(36).substr(2, 9),
         text: t.text,
         timestamp,
-        completed: false
+        completed: false,
+        ...(t.alarmTime ? { alarmTime: t.alarmTime } : {})
       })),
       notes: notes.map(n => ({
         id: n.id || Math.random().toString(36).substr(2, 9),
@@ -188,7 +262,8 @@ export const AddPatient: React.FC<AddPatientProps> = ({ onAdd, onCancel, units, 
         </div>
         <button 
           onClick={onCancel}
-          className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-full transition-all"
+          aria-label="Cancel and close"
+          className="p-2 sm:p-2.5 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded-full transition-all"
         >
           <X className="w-6 h-6" />
         </button>
@@ -241,10 +316,9 @@ export const AddPatient: React.FC<AddPatientProps> = ({ onAdd, onCancel, units, 
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-sm font-bold text-slate-700 ml-1">MRN <span className="text-rose-500">*</span></label>
+              <label className="text-sm font-bold text-slate-700 ml-1">MRN</label>
               <input 
                 type="text"
-                required
                 placeholder="e.g. MRN-12345"
                 value={mrn}
                 onChange={(e) => setMrn(e.target.value)}
@@ -344,6 +418,29 @@ export const AddPatient: React.FC<AddPatientProps> = ({ onAdd, onCancel, units, 
                 className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl px-4 py-3 text-slate-800 font-medium focus:border-indigo-500 focus:bg-white focus:outline-none transition-all placeholder:text-slate-300 resize-y"
               />
             </div>
+
+            <div className="space-y-1.5 md:col-span-2">
+              <label className="text-sm font-bold text-slate-700 ml-1">Allergies</label>
+              <textarea 
+                placeholder="NKA (No Known Allergies) if none"
+                value={allergies}
+                onChange={(e) => setAllergies(e.target.value)}
+                className="w-full bg-red-50/30 border-2 border-slate-100 rounded-xl px-4 py-3 text-red-800 font-medium focus:border-red-400 focus:bg-red-50 focus:outline-none transition-all placeholder:text-red-300/50 resize-y"
+              />
+            </div>
+
+            <div className="space-y-1.5 md:col-span-2">
+              <div className="flex justify-between items-center ml-1">
+                <label className="text-sm font-bold text-slate-700">Note</label>
+                <span className="text-[10px] text-slate-400 font-bold">{cardNote.length}/150</span>
+              </div>
+              <textarea 
+                placeholder="Enter a brief note to be displayed directly on the patient's dashboard card (max 150 chars)..."
+                value={cardNote}
+                onChange={(e) => setCardNote(e.target.value.slice(0, 150))}
+                className="w-full bg-amber-50/10 border-2 border-slate-100 rounded-xl px-4 py-3 text-slate-800 font-medium focus:border-amber-400 focus:bg-amber-50/20 focus:outline-none transition-all placeholder:text-slate-300 resize-y h-20"
+              />
+            </div>
           </div>
         </section>
 
@@ -374,16 +471,15 @@ export const AddPatient: React.FC<AddPatientProps> = ({ onAdd, onCancel, units, 
             <div className="space-y-1.5">
               <label className="text-sm font-bold text-slate-700 ml-1">Respiratory</label>
               <div className="relative">
-                <Wind className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-400 pointer-events-none" />
                 <select 
                   value={oxygenationStatus}
                   onChange={(e) => setOxygenationStatus(e.target.value as OxygenationStatus)}
-                  className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl pl-12 pr-4 py-3 text-slate-800 font-bold focus:border-emerald-500 focus:bg-white focus:outline-none transition-all appearance-none cursor-pointer"
+                  className={`w-full border-2 border-slate-100 rounded-xl pl-4 pr-4 py-3 font-bold focus:outline-none transition-all appearance-none cursor-pointer ${getOxygenationSelectClass(oxygenationStatus)}`}
                 >
-                  <option>Room Air</option>
-                  <option>Oxygenated</option>
-                  <option>Intubated</option>
-                  <option>Tracheostomy</option>
+                  <option className={getOxygenationTextColorClass('Room Air')}>Room Air</option>
+                  <option className={getOxygenationTextColorClass('Oxygenated')}>Oxygenated</option>
+                  <option className={getOxygenationTextColorClass('Intubated')}>Intubated</option>
+                  <option className={getOxygenationTextColorClass('Tracheostomy')}>Tracheostomy</option>
                 </select>
               </div>
             </div>
@@ -472,20 +568,22 @@ export const AddPatient: React.FC<AddPatientProps> = ({ onAdd, onCancel, units, 
                           <div className="w-1.5 h-1.5 bg-emerald-400 rounded-full shrink-0" />
                           <span className="text-sm font-medium text-slate-700">{med.name}</span>
                         </div>
-                        <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-all">
+                        <div className="flex gap-1 transition-all">
                           <button 
                             type="button"
                             onClick={() => startEditMedication(med.id, med.name)}
-                            className="text-slate-400 hover:text-indigo-500 p-1.5 rounded-lg hover:bg-indigo-50 transition-all"
+                            className="text-slate-400 hover:text-indigo-500 p-2.5 sm:p-2 rounded-lg hover:bg-indigo-50 transition-all"
+                            aria-label="Edit medication"
                           >
                             Edit
                           </button>
                           <button 
                             type="button"
                             onClick={() => handleRemoveMedication(med.id)}
-                            className="text-slate-400 hover:text-rose-500 p-1.5 rounded-lg hover:bg-rose-50 transition-all"
+                            className="text-slate-400 hover:text-rose-500 p-2.5 sm:p-2 rounded-lg hover:bg-rose-50 transition-all"
+                            aria-label="Delete medication"
                           >
-                            <Trash2 className="w-4 h-4" />
+                            <Trash2 className="w-5 h-5 sm:w-4 sm:h-4" />
                           </button>
                         </div>
                       </div>
@@ -515,9 +613,9 @@ export const AddPatient: React.FC<AddPatientProps> = ({ onAdd, onCancel, units, 
                 </span>
               </div>
               
-              <div className="flex gap-3">
-                <div className="relative flex-1">
-                  <Clock className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-300" />
+              <div className="flex flex-col sm:flex-row gap-3">
+                <div className="relative flex-[2] w-full">
+                  <Square className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-300" />
                   <input 
                     type="text"
                     placeholder="e.g. Check vitals at 14:00"
@@ -527,10 +625,18 @@ export const AddPatient: React.FC<AddPatientProps> = ({ onAdd, onCancel, units, 
                     className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl pl-12 pr-4 py-3 text-slate-800 font-medium focus:border-indigo-500 focus:bg-white focus:outline-none transition-all placeholder:text-slate-300"
                   />
                 </div>
+                <div className="flex-1 w-full">
+                  <input 
+                    type="datetime-local"
+                    value={newTaskAlarm}
+                    onChange={(e) => setNewTaskAlarm(e.target.value)}
+                    className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl px-4 py-3 text-slate-800 font-medium focus:border-indigo-500 focus:bg-white focus:outline-none transition-all min-h-[52px]"
+                  />
+                </div>
                 <button 
                   type="button"
                   onClick={handleAddTask}
-                  className="p-3 bg-indigo-600 text-white rounded-xl shadow-lg shadow-indigo-200 hover:bg-indigo-700 transition-all transform active:scale-95"
+                  className="p-3 bg-indigo-600 text-white rounded-xl shadow-lg shadow-indigo-200 hover:bg-indigo-700 transition-all transform active:scale-95 shrink-0"
                 >
                   <Plus className="w-6 h-6" />
                 </button>
@@ -539,18 +645,64 @@ export const AddPatient: React.FC<AddPatientProps> = ({ onAdd, onCancel, units, 
               {tasks.length > 0 && (
                 <div className="space-y-2 max-h-60 overflow-y-auto pr-2 scrollbar-thin">
                   {tasks.map((task) => (
-                    <div key={task.id} className="flex items-center justify-between p-3 bg-slate-50 border border-slate-100 rounded-xl group animate-in slide-in-from-top-2 duration-200">
-                      <div className="flex items-center gap-3">
-                        <Square className="w-5 h-5 text-slate-300" />
-                        <span className="text-sm font-medium text-slate-700">{task.text}</span>
-                      </div>
-                      <button 
-                        type="button"
-                        onClick={() => handleRemoveTask(task.id)}
-                        className="text-slate-400 hover:text-rose-500 p-1.5 rounded-lg hover:bg-rose-50 transition-all opacity-0 group-hover:opacity-100"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                    <div key={task.id} className="flex flex-col p-3 bg-slate-50 border border-slate-100 rounded-xl group animate-in slide-in-from-top-2 duration-200">
+                      {editingTaskId === task.id ? (
+                        <div className="flex gap-2 w-full flex-col sm:flex-row">
+                          <input
+                            type="text"
+                            value={editingTaskText}
+                            onChange={(e) => setEditingTaskText(e.target.value)}
+                            onKeyPress={(e) => e.key === 'Enter' && (e.preventDefault(), handleSaveTaskEdit(task.id))}
+                            className="flex-[2] bg-white border border-slate-300 rounded px-2 py-2 text-sm font-medium focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                          />
+                          <input
+                            type="datetime-local"
+                            value={editingTaskAlarm}
+                            onChange={(e) => setEditingTaskAlarm(e.target.value)}
+                            className="flex-1 bg-white border border-slate-300 rounded px-2 py-2 text-sm font-medium focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleSaveTaskEdit(task.id)}
+                            className="text-indigo-600 hover:text-indigo-700 px-3 py-2 text-sm font-bold bg-indigo-50 hover:bg-indigo-100 rounded"
+                          >
+                            Save
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex items-center justify-between w-full">
+                          <div className="flex items-center gap-3">
+                            <Square className="w-5 h-5 text-slate-300 shrink-0" />
+                            <div className="flex flex-col">
+                              <span className="text-sm font-medium text-slate-700">{task.text}</span>
+                              {task.alarmTime && (
+                                <span className={`text-[10px] uppercase font-black flex items-center gap-1 mt-0.5 px-1.5 py-0.5 rounded border ${new Date(task.alarmTime).getTime() < Date.now() ? 'bg-red-50 text-red-600 border-red-100 shadow-sm' : 'bg-purple-50 text-purple-600 border-purple-100'}`}>
+                                  <Clock className="w-3 h-3" />
+                                  {formatDateTime(task.alarmTime)}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex gap-1 transition-all">
+                            <button 
+                              type="button"
+                              onClick={() => startEditTask(task.id, task.text, task.alarmTime)}
+                              className="text-slate-400 hover:text-indigo-500 p-2.5 sm:p-2 rounded-lg hover:bg-indigo-50 transition-all"
+                              aria-label="Edit task"
+                            >
+                              Edit
+                            </button>
+                            <button 
+                              type="button"
+                              onClick={() => handleRemoveTask(task.id)}
+                              className="text-slate-400 hover:text-rose-500 p-2.5 sm:p-2 rounded-lg hover:bg-rose-50 transition-all"
+                              aria-label="Delete task"
+                            >
+                              <Trash2 className="w-5 h-5 sm:w-4 sm:h-4" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -600,9 +752,10 @@ export const AddPatient: React.FC<AddPatientProps> = ({ onAdd, onCancel, units, 
                       <button 
                         type="button"
                         onClick={() => handleRemoveNote(note.id)}
-                        className="text-slate-400 hover:text-rose-500 p-1.5 rounded-lg hover:bg-rose-50 transition-all opacity-0 group-hover:opacity-100"
+                        className="text-slate-400 hover:text-rose-500 p-2.5 sm:p-2 rounded-lg hover:bg-rose-50 transition-all"
+                        aria-label="Delete note"
                       >
-                        <Trash2 className="w-4 h-4" />
+                        <Trash2 className="w-5 h-5 sm:w-4 sm:h-4" />
                       </button>
                     </div>
                   ))}

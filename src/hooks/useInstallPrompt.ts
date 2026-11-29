@@ -1,13 +1,18 @@
 import { useState, useEffect } from 'react';
 
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
 declare global {
   interface Window {
-    deferredPrompt: any;
+    deferredPrompt: BeforeInstallPromptEvent | null;
   }
 }
 
 export function useInstallPrompt() {
-  const [deferredPrompt, setDeferredPrompt] = useState<any>(window.deferredPrompt || null);
+  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(window.deferredPrompt || null);
 
   useEffect(() => {
     const handler = () => {

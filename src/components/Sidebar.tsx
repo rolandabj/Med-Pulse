@@ -1,5 +1,5 @@
 import React from 'react';
-import { LayoutDashboard, CheckSquare, UserPlus, Users, Settings, X, Activity, LogOut, Download } from 'lucide-react';
+import { LayoutDashboard, CheckSquare, UserPlus, Users, Settings, X, Activity, LogOut, Download, FileText } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useData } from '../providers/DataProvider';
 import { logout } from '../firebase';
@@ -17,6 +17,7 @@ const navItems = [
   { id: 'tasks', label: 'Tasks', icon: CheckSquare },
   { id: 'add-patient', label: 'Add Patient', icon: UserPlus },
   { id: 'discharged', label: 'Discharged Patients', icon: Users },
+  { id: 'handoff', label: 'Handoff Report', icon: FileText },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
@@ -42,13 +43,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose, activeItem, s
       <AnimatePresence>
         {isOpen && (
           <>
-            {/* Backdrop for mobile */}
+            {/* Backdrop for mobile and desktop overlay */}
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={onClose}
-              className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-40 lg:hidden"
+              className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-40"
             />
 
             {/* Drawer App Shell Node */}
@@ -69,10 +70,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose, activeItem, s
                 </div>
                 <button 
                   onClick={onClose} 
-                  className="p-2.5 lg:hidden text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-full transition-colors"
+                  className="p-3 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-full transition-colors"
                   aria-label="Close menu"
                 >
-                  <X className="w-5 h-5" />
+                  <X className="w-6 h-6" />
                 </button>
               </div>
 
@@ -151,10 +152,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose, activeItem, s
                 </div>
                 <button 
                   onClick={() => setShowLogoutConfirm(true)}
-                  className="p-2.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-full transition-colors"
-                  title="Log out"
+                  className="p-3 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-full transition-colors"
+                  aria-label="Log out"
                 >
-                  <LogOut className="w-5 h-5" />
+                  <LogOut className="w-6 h-6" />
                 </button>
               </div>
             </motion.nav>

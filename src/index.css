@@ -1,1 +1,48 @@
 @import "tailwindcss";
+
+@media print {
+  html, body {
+    height: auto !important;
+    overflow: visible !important;
+    min-height: auto !important;
+  }
+  
+  #root, 
+  #root > div, 
+  .overflow-hidden, 
+  .overflow-y-auto, 
+  .h-\[100dvh\] {
+    height: auto !important;
+    overflow: visible !important;
+    max-height: none !important;
+    min-height: auto !important;
+    display: block !important;
+  }
+  
+  header, aside {
+    display: none !important;
+  }
+}
+
+.printing-mode, .printing-mode #root, .printing-mode #root > div, .printing-mode .overflow-hidden, .printing-mode .overflow-y-auto, .printing-mode .h-\[100dvh\] {
+  height: auto !important;
+  overflow: visible !important;
+  max-height: none !important;
+  min-height: auto !important;
+}
+
+/* Ensure ergonomic scrollbar visibility on screen */
+main::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+main::-webkit-scrollbar-track {
+  background: #f1f5f9;
+}
+main::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 4px;
+}
+main::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}

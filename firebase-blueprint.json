@@ -31,7 +31,7 @@
         "userId": { "type": "string" },
         "name": { "type": "string", "description": "Name of the unit" },
         "totalBeds": { "type": "integer", "description": "Total number of beds" },
-        "tasks": { "type": "string", "description": "Stringified JSON of unit tasks" },
+        "tasks": { "type": "array", "items": { "type": "object" }, "description": "Unit tasks" },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" }
       },
@@ -48,22 +48,35 @@
         "dob": { "type": "string" },
         "age": { "type": "integer" },
         "mrn": { "type": "string" },
-        "bed": { "type": "string" },
+        "bedNumber": { "type": "string" },
         "diagnosis": { "type": "string" },
-        "attending": { "type": "string" },
-        "consultants": { "type": "array", "items": { "type": "string" } },
+        "physician": { "type": "string" },
+        "consultants": { "type": "string" },
         "nurse": { "type": "string" },
         "codeStatus": { "type": "string" },
-        "respiratorySupport": { "type": "string" },
+        "oxygenationStatus": { "type": "string" },
         "status": { "type": "string" },
-        "notes": { "type": "string" },
+        "history": { "type": "string" },
+        "allergies": { "type": "string" },
+        "cardNote": { "type": "string" },
         "isDischarged": { "type": "boolean" },
         "dischargeDate": { "type": "string" },
-        "medications": { "type": "string" },
+        "medications": { "type": "array", "items": { "type": "object" } },
+        "tasks": { "type": "array", "items": { "type": "object" } },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" }
       },
       "required": ["userId", "name", "dob", "age", "mrn", "isDischarged", "createdAt", "updatedAt"]
+    },
+    "Note": {
+      "title": "Clinical Note",
+      "description": "A clinical note attached to a patient.",
+      "type": "object",
+      "properties": {
+        "text": { "type": "string" },
+        "timestamp": { "type": "string" }
+      },
+      "required": ["text", "timestamp"]
     }
   },
   "firestore": {
@@ -82,6 +95,10 @@
     "/users/{userId}/patients/{patientId}": {
       "schema": { "$ref": "#/entities/Patient" },
       "description": "Patients for a user."
+    },
+    "/users/{userId}/patients/{patientId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/Note" },
+      "description": "Notes for a specific patient."
     }
   }
 }

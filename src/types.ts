@@ -26,7 +26,7 @@ export interface Share {
   ownerId: string;
   ownerEmail: string;
   sharedWithEmail: string;
-  createdAt: any;
+  createdAt?: unknown;
 }
 
 export interface Unit {
@@ -54,8 +54,11 @@ export interface Patient {
   tasks: Task[];
   medications?: Medication[];
   history?: string;
+  allergies?: string;
   consultants?: string;
+  cardNote?: string;
   nurse?: string;
   bedNumber?: string;
   isDischarged?: boolean;
+  createdAt?: unknown;
 }

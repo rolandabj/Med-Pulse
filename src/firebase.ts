@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, signInWithPopup, GoogleAuthProvider, signOut, onAuthStateChanged } from 'firebase/auth';
+import { getAuth, signInWithPopup, GoogleAuthProvider, signOut, onAuthStateChanged, User, setPersistence, browserSessionPersistence } from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, Firestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
@@ -18,13 +18,20 @@ try {
 export const db = dbInstance;
 export const auth = getAuth();
 
+// Set persistence to SESSION by default to prevent automatic sign-in on fresh browser launch
+setPersistence(auth, browserSessionPersistence).catch(console.error);
+
 // Wait for the auth state to be loaded before rendering the app's main data
-export function listenToAuth(callback: (user: any) => void) {
+export function listenToAuth(callback: (user: User | null) => void) {
   return onAuthStateChanged(auth, callback);
 }
 
 export async function loginWithGoogle() {
   const provider = new GoogleAuthProvider();
+  // Force account selection prompt
+  provider.setCustomParameters({
+    prompt: 'select_account'
+  });
   return signInWithPopup(auth, provider);
 }
 

@@ -1,6 +1,7 @@
 import React from 'react';
-import { Activity, Wind, Syringe, Stethoscope } from 'lucide-react';
 import { Patient } from '../types';
+import { formatDob, formatDate, getDaysSinceAdmission } from '../utils/dateFormatter';
+import { getOxygenationColorClass } from '../utils/colors';
 
 // Helpers for coloring and icons
 const getStatusColor = (status: Patient['status']) => {
@@ -36,54 +37,21 @@ const CodeStatusBadge = ({ status }: { status: Patient['codeStatus'] }) => {
 };
 
 const OxygenationBadge = ({ status }: { status: Patient['oxygenationStatus'] }) => {
-  const getIcon = () => {
-    switch (status) {
-      case 'Room Air': return <Wind className="w-3.5 h-3.5 mr-1" />;
-      case 'Oxygenated': return <Activity className="w-3.5 h-3.5 mr-1" />;
-      case 'Intubated': return <Syringe className="w-3.5 h-3.5 mr-1" />;
-      case 'Tracheostomy': return <Stethoscope className="w-3.5 h-3.5 mr-1" />;
-    }
-  };
   return (
-    <div className="flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-cyan-100 text-cyan-800 border-cyan-200 border shadow-sm">
-      {getIcon()}
+    <div className={`flex items-center px-2 py-0.5 rounded-md text-xs font-medium border shadow-sm ${getOxygenationColorClass(status)}`}>
       {status}
     </div>
   );
 };
 
-const formatDob = (dob: string) => {
-  if (!dob || dob === 'Not set') return '';
-  if (!dob.includes('-')) return dob;
-  const [year, month, day] = dob.split('-');
-  return `${parseInt(day, 10)}/${parseInt(month, 10)}/${year}`;
-};
 
-const formatAdmissionDate = (ad?: string) => {
-  if (!ad) return '';
-  if (!ad.includes('-')) return ad;
-  const [year, month, day] = ad.split('-');
-  return `${parseInt(day, 10)}/${parseInt(month, 10)}/${year}`;
-};
 
-const getDaysSinceAdmission = (ad?: string) => {
-  if (!ad) return null;
-  const admissionDate = new Date(ad);
-  if (isNaN(admissionDate.getTime())) return null;
-  
-  const today = new Date();
-  
-  // Normalize to UTC midnight 
-  const adStart = Date.UTC(admissionDate.getFullYear(), admissionDate.getMonth(), admissionDate.getDate());
-  const todayStart = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
-  
-  const diffMs = todayStart - adStart;
-  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-  
-  return diffDays >= 0 ? diffDays : 0;
-};
 
-export const PatientCard: React.FC<{ patient: Patient; onClick?: () => void; onRestore?: (e: React.MouseEvent) => void; onDelete?: (e: React.MouseEvent) => void }> = ({ patient, onClick, onRestore, onDelete }) => {
+
+
+
+
+export const PatientCard: React.FC<{ patient: Patient; onClick?: () => void; onTasksClick?: (e: React.MouseEvent) => void; onRestore?: (e: React.MouseEvent) => void; onDelete?: (e: React.MouseEvent) => void }> = ({ patient, onClick, onTasksClick, onRestore, onDelete }) => {
   const pendingTasksCount = patient.tasks ? patient.tasks.filter(t => !t.completed).length : 0;
   
   return (
@@ -106,11 +74,13 @@ export const PatientCard: React.FC<{ patient: Patient; onClick?: () => void; onR
             {patient.admissionDate && (
               <div className="flex items-center gap-1.5">
                 <span className="text-[10px] font-medium tracking-wide text-white/80">
-                  Admitted: {formatAdmissionDate(patient.admissionDate)}
+                  Admitted: {formatDate(patient.admissionDate)}
                 </span>
-                <span className="px-1.5 py-px bg-white/20 rounded-sm text-[9px] font-bold text-white/90 uppercase tracking-tighter">
-                  Day {getDaysSinceAdmission(patient.admissionDate)}
-                </span>
+                {getDaysSinceAdmission(patient.admissionDate) !== null && (
+                  <span className="px-1.5 py-px bg-white/20 rounded-sm text-[9px] font-bold text-white/90 uppercase tracking-tighter whitespace-nowrap">
+                    Day {getDaysSinceAdmission(patient.admissionDate)}
+                  </span>
+                )}
               </div>
             )}
           </div>
@@ -118,7 +88,7 @@ export const PatientCard: React.FC<{ patient: Patient; onClick?: () => void; onR
         <div className="flex flex-col items-end gap-1.5 shrink-0 ml-3">
           {patient.bedNumber && (
             <div className="py-1 px-3 bg-white text-slate-800 rounded-md font-extrabold text-sm shadow-sm ring-1 ring-black/5 leading-none">
-              Bed {patient.bedNumber}
+              {patient.bedNumber}
             </div>
           )}
           <div className="py-1 px-2.5 bg-black/25 rounded-md font-mono text-xs font-semibold shadow-inner border border-white/10">
@@ -156,6 +126,30 @@ export const PatientCard: React.FC<{ patient: Patient; onClick?: () => void; onR
           )}
         </div>
 
+        {/* Allergies - HIGH VISIBILITY */}
+        {patient.allergies && !patient.allergies.toUpperCase().includes('NKA') && !patient.allergies.toUpperCase().includes('NONE') && !patient.allergies.toUpperCase().includes('NO KNOWN ALLERGIES') ? (
+          <div className="mt-2 bg-red-50 border border-red-200 rounded-lg p-2.5 flex flex-col">
+            <span className="text-[10px] text-red-500 font-bold uppercase tracking-widest mb-0.5 flex items-center gap-1">
+              <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse"></span>
+              Allergies
+            </span>
+            <span className="font-bold text-red-700 text-sm leading-snug">{patient.allergies}</span>
+          </div>
+        ) : patient.allergies && (
+          <div className="mt-2 bg-slate-50 border border-slate-100 rounded-lg p-2 flex flex-col">
+            <span className="text-[10px] text-slate-400 font-bold uppercase tracking-widest mb-0.5">Allergies</span>
+            <span className="font-medium text-slate-600 text-xs">{patient.allergies}</span>
+          </div>
+        )}
+
+        {/* Card Note */}
+        {patient.cardNote && (
+          <div className="mt-2 bg-amber-50/60 border border-amber-200/50 rounded-lg p-2.5 flex flex-col">
+            <span className="text-[10px] text-amber-600 font-bold uppercase tracking-widest mb-0.5">Note</span>
+            <span className="font-medium text-slate-700 text-xs leading-normal">{patient.cardNote}</span>
+          </div>
+        )}
+
         {/* Badges / Visual Tags */}
         <div className="flex flex-wrap gap-2 items-center mt-1">
           <CodeStatusBadge status={patient.codeStatus} />
@@ -169,12 +163,14 @@ export const PatientCard: React.FC<{ patient: Patient; onClick?: () => void; onR
 
       {/* Pending Tasks MUST be placed bottom right corner exclusively. */}
       {pendingTasksCount > 0 && !onRestore && (
-        <div 
-          className="absolute bottom-3 right-3 flex h-8 w-8 items-center justify-center rounded-full bg-rose-500 text-white text-xs font-extrabold shadow-md ring-4 ring-white"
+        <button 
+          onClick={onTasksClick}
+          aria-label={`${pendingTasksCount} pending tasks`}
+          className="absolute bottom-2 right-2 flex h-6 w-6 sm:h-7 sm:w-7 items-center justify-center rounded-full bg-rose-500 text-white text-[9px] sm:text-[10px] font-extrabold shadow-md ring-2 sm:ring-[3px] ring-white hover:bg-rose-600 transition-colors cursor-pointer"
           title={`${pendingTasksCount} pending tasks`}
         >
           {pendingTasksCount}
-        </div>
+        </button>
       )}
 
       {/* Restore Button for Discharged View */}
